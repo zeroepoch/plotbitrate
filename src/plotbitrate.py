@@ -107,6 +107,9 @@ except ImportError:
 
 # bring your own ffprobe, if you want
 ffprobe = os.environ.get("FFPROBE_PATH", "ffprobe")
+FFPROBE_FRAME_ENTRIES = (
+    "frame=pict_type,pkt_pts_time,best_effort_timestamp_time,pkt_size"
+)
 
 # check for ffprobe in path
 if not shutil.which(ffprobe):
@@ -250,25 +253,29 @@ def parse_arguments() -> argparse.Namespace:
     return arguments
 
 
+def _open_ffprobe(
+    file_path: str, entries: str, stream_selector: Optional[str] = None
+) -> subprocess.Popen:
+    command = [ffprobe, "-hide_banner", "-loglevel", "error"]
+    if stream_selector is not None:
+        command.extend(
+            [
+                "-select_streams",
+                stream_selector,
+                "-threads",
+                str(multiprocessing.cpu_count()),
+            ]
+        )
+    command.extend(["-show_entries", entries, "-print_format", "xml", file_path])
+    return subprocess.Popen(command, stdout=subprocess.PIPE)
+
+
 def open_ffprobe_get_format(file_path: str) -> subprocess.Popen:
     """
     Opens an ffprobe process that reads the format data
     for file_path and returns the process.
     """
-    return subprocess.Popen(
-        [
-            ffprobe,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-show_entries",
-            "format",
-            "-print_format",
-            "xml",
-            file_path,
-        ],
-        stdout=subprocess.PIPE,
-    )
+    return _open_ffprobe(file_path, "format")
 
 
 def open_ffprobe_get_frames(file_path: str, stream_selector: str) -> subprocess.Popen:
@@ -276,24 +283,7 @@ def open_ffprobe_get_frames(file_path: str, stream_selector: str) -> subprocess.
     Opens an ffprobe process that reads all frame data for
     file_path and returns the process.
     """
-    return subprocess.Popen(
-        [
-            ffprobe,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-select_streams",
-            stream_selector,
-            "-threads",
-            str(multiprocessing.cpu_count()),
-            "-print_format",
-            "xml",
-            "-show_entries",
-            "frame=pict_type,pkt_pts_time,best_effort_timestamp_time,pkt_size",
-            file_path,
-        ],
-        stdout=subprocess.PIPE,
-    )
+    return _open_ffprobe(file_path, FFPROBE_FRAME_ENTRIES, stream_selector)
 
 
 def save_raw_xml(
@@ -309,61 +299,41 @@ def save_raw_xml(
             assert proc_format.stdout is not None
             duration = parse_media_duration(proc_format.stdout)
 
-    with open(target_path, "wb") as f:
-        # open and clear file
-        f.seek(0)
-        f.truncate()
+    with open(target_path, "wb") as f, _open_ffprobe(
+        file_path, "format:" + FFPROBE_FRAME_ENTRIES, stream_selector
+    ) as p:
+        assert p.stdout is not None
+        # start process and iterate over output lines
+        for line in p.stdout:
+            f.write(line)
 
-        with subprocess.Popen(
-            [
-                ffprobe,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-select_streams",
-                stream_selector,
-                "-threads",
-                str(multiprocessing.cpu_count()),
-                "-print_format",
-                "xml",
-                "-show_entries",
-                "format:frame=pict_type,pkt_pts_time,best_effort_timestamp_time,pkt_size",
-                file_path,
-            ],
-            stdout=subprocess.PIPE,
-        ) as p:
-            assert p.stdout is not None
-            # start process and iterate over output lines
-            for line in p.stdout:
-                f.write(line)
-
-                # for progress
-                # look for lines starting with frame tag
-                # try parsing the time from them and print percent
-                if (
-                    not no_progress
-                    and duration > 0
-                    and line.lstrip().startswith(b"<frame ")
-                ):
-                    # fix frame tags that include side_data child tags
-                    if not line.rstrip().endswith(b"/>"):
-                        line = line.replace(b">", b"/>")
-                    try:
+            # for progress
+            # look for lines starting with frame tag
+            # try parsing the time from them and print percent
+            if (
+                not no_progress
+                and duration > 0
+                and line.lstrip().startswith(b"<frame ")
+            ):
+                # fix frame tags that include side_data child tags
+                if not line.rstrip().endswith(b"/>"):
+                    line = line.replace(b">", b"/>")
+                try:
                     frame_time = try_get_frame_time_from_node(eTree.fromstring(line))
-                    except eTree.ParseError:
-                        frame_time = None
+                except eTree.ParseError:
+                    frame_time = None
 
-                    if frame_time is not None:
-                        percent = round((frame_time / duration) * 100.0, 1)
-                    else:
-                        percent = 0.0
+                if frame_time is not None:
+                    percent = round((frame_time / duration) * 100.0, 1)
+                else:
+                    percent = 0.0
 
-                    if percent > last_percent:
-                        print_progress(percent)
-                        last_percent = percent
+                if percent > last_percent:
+                    print_progress(percent)
+                    last_percent = percent
 
-            if not no_progress:
-                print(flush=True)
+        if not no_progress:
+            print(flush=True)
 
 
 def save_raw_csv(raw_frames: Iterable[Frame], target_path: str) -> None:
@@ -566,20 +536,25 @@ def downscale_bitrate(
         yield second, max_b
 
 
+def _prepare_matplot(window_title: str, title: str, xlabel: str, ylabel: str) -> None:
+    matplot.figure(figsize=[10, 4])
+    fig_manager = matplot.get_current_fig_manager()
+    assert fig_manager is not None, "Failed to get current figure manager"
+    fig_manager.set_window_title(window_title)
+    matplot.title(title)
+    matplot.xlabel(xlabel)
+    matplot.ylabel(ylabel)
+    matplot.grid(True, axis="y")
+
+
 def prepare_matplot(
     window_title: str,
     duration: int,
 ) -> None:
     """Prepares the chart and sets up a new figure"""
-
-    matplot.figure(figsize=[10, 4])
-    fig_manager = matplot.get_current_fig_manager()
-    assert fig_manager is not None, "Failed to get current figure manager"
-    fig_manager.set_window_title(window_title)
-    matplot.title("Stream Bitrate over Time")
-    matplot.xlabel("Time")
-    matplot.ylabel("Bitrate (kbit/s)")
-    matplot.grid(True, axis="y")
+    _prepare_matplot(
+        window_title, "Stream Bitrate over Time", "Time", "Bitrate (kbit/s)"
+    )
 
     # set 10 x axes ticks
     matplot.xticks(range(0, duration + 1, max(duration // 10, 1)))
@@ -597,15 +572,12 @@ def prepare_matplot(
 
 def prepare_matplot_histogram(window_title: str) -> None:
     """Prepares the histogram chart and sets up a new figure"""
-
-    matplot.figure(figsize=[10, 4])
-    fig_manager = matplot.get_current_fig_manager()
-    assert fig_manager is not None, "Failed to get current figure manager"
-    fig_manager.set_window_title(window_title)
-    matplot.title("Stream Bitrate Distribution")
-    matplot.xlabel("Bitrate (kbit/s)")
-    matplot.ylabel("Occurrence (%)")
-    matplot.grid(True, axis="y")
+    _prepare_matplot(
+        window_title,
+        "Stream Bitrate Distribution",
+        "Bitrate (kbit/s)",
+        "Occurrence (%)",
+    )
 
 
 def add_stacked_areas(
