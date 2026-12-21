@@ -43,16 +43,28 @@ import shutil
 import statistics
 import subprocess
 import sys
+import xml.etree.ElementTree as eTree
 from collections import OrderedDict
 from enum import Enum
 from importlib import util
-from typing import Callable, Union, IO, Iterable, Optional, Dict, Tuple, Generator
-from typing import List  # noqa: F401
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    IO,
+    Iterable,
+    List,  # noqa: F401
+    Optional,
+    Tuple,
+    Union,
+)
+
 from frame import Frame
 
 
 class Color(Enum):
-    I = "red"  # noqa: E741
+    I = "red"
     P = "green"
     B = "blue"
     AUDIO = "C2"
@@ -82,20 +94,14 @@ def is_wsl() -> bool:
     )
 
 
-# prefer C-based ElementTree
-try:
-    import xml.etree.cElementTree as eTree
-except ImportError:
-    import xml.etree.ElementTree as eTree  # type: ignore
-
 # check for matplot lib
 try:
     import matplotlib  # type: ignore
     import matplotlib.pyplot as matplot  # type: ignore
 except ImportError:
     # satisfy undefined variable warnings
-    matplotlib = None
-    matplot = None
+    matplotlib = None  # type: ignore
+    matplot = None  # type: ignore
     exit_with_error("Missing package 'python3-matplotlib'")
 
 
@@ -109,14 +115,9 @@ if not shutil.which(ffprobe):
 
 def parse_arguments() -> argparse.Namespace:
     """Parses all arguments and returns them as an object."""
-    if sys.version_info >= (3, 6):
-        supported_filetypes = (
-            matplotlib.figure.Figure().canvas.get_supported_filetypes().keys()
-        )
-    else:
-        fig = matplot.figure()
-        supported_filetypes = fig.canvas.get_supported_filetypes().keys()
-        matplot.close(fig)
+    supported_filetypes = (
+        matplotlib.figure.Figure().canvas.get_supported_filetypes().keys()
+    )
 
     # get list of supported matplotlib formats
     format_list = list(supported_filetypes)
@@ -130,7 +131,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {version}".format(version=__version__),
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "-s",
@@ -326,8 +327,7 @@ def save_raw_xml(
                 "-print_format",
                 "xml",
                 "-show_entries",
-                "format:frame=pict_type,pkt_pts_time,"
-                "best_effort_timestamp_time,pkt_size",
+                "format:frame=pict_type,pkt_pts_time,best_effort_timestamp_time,pkt_size",
                 file_path,
             ],
             stdout=subprocess.PIPE,
@@ -349,9 +349,7 @@ def save_raw_xml(
                     if not line.rstrip().endswith(b"/>"):
                         line = line.replace(b">", b"/>")
                     try:
-                        frame_time = try_get_frame_time_from_node(
-                            eTree.fromstring(line)
-                        )
+                    frame_time = try_get_frame_time_from_node(eTree.fromstring(line))
                     except eTree.ParseError:
                         frame_time = None
 
@@ -431,7 +429,7 @@ def create_progress(duration: int) -> Callable[[Optional[Frame]], None]:
 
 
 def print_progress(percent: float) -> None:
-    print("Progress: {:5.1f}%".format(percent), end="\r")
+    print(f"Progress: {percent:5.1f}%", end="\r")
 
 
 def frame_elements(source_iterable: Iterable) -> Iterable[eTree.Element]:
@@ -575,7 +573,9 @@ def prepare_matplot(
     """Prepares the chart and sets up a new figure"""
 
     matplot.figure(figsize=[10, 4])
-    matplot.get_current_fig_manager().set_window_title(window_title)
+    fig_manager = matplot.get_current_fig_manager()
+    assert fig_manager is not None, "Failed to get current figure manager"
+    fig_manager.set_window_title(window_title)
     matplot.title("Stream Bitrate over Time")
     matplot.xlabel("Time")
     matplot.ylabel("Bitrate (kbit/s)")
@@ -587,11 +587,11 @@ def prepare_matplot(
     # format axes values
     matplot.gcf().axes[0].xaxis.set_major_formatter(
         matplotlib.ticker.FuncFormatter(
-            lambda x, loc: datetime.timedelta(seconds=int(x))
+            lambda x, loc: str(datetime.timedelta(seconds=int(x)))
         )
     )
     matplot.gca().get_yaxis().set_major_formatter(
-        matplotlib.ticker.FuncFormatter(lambda x, loc: "{:,}".format(int(x)))
+        matplotlib.ticker.FuncFormatter(lambda x, loc: f"{int(x):,}")
     )
 
 
@@ -599,7 +599,9 @@ def prepare_matplot_histogram(window_title: str) -> None:
     """Prepares the histogram chart and sets up a new figure"""
 
     matplot.figure(figsize=[10, 4])
-    matplot.get_current_fig_manager().set_window_title(window_title)
+    fig_manager = matplot.get_current_fig_manager()
+    assert fig_manager is not None, "Failed to get current figure manager"
+    fig_manager.set_window_title(window_title)
     matplot.title("Stream Bitrate Distribution")
     matplot.xlabel("Bitrate (kbit/s)")
     matplot.ylabel("Occurrence (%)")
@@ -608,7 +610,7 @@ def prepare_matplot_histogram(window_title: str) -> None:
 
 def add_stacked_areas(
     frames: Iterable[Frame], duration: int
-) -> Tuple[int, int, Dict[str, matplotlib.collections.PolyCollection]]:
+) -> Tuple[int, int, Dict[str, Any]]:
     """Calculates the bitrate for each frame type
     and adds a stacking bar for each"""
     bars = {}
@@ -850,10 +852,10 @@ def main():
             )
 
         draw_horizontal_line_with_text(
-            pos_y=peak, pos_h_percent=0.08, text="peak ({:,})".format(peak)
+            pos_y=peak, pos_h_percent=0.08, text=f"peak ({peak:,})"
         )
         draw_horizontal_line_with_text(
-            pos_y=mean, pos_h_percent=0.92, text="mean ({:,})".format(mean)
+            pos_y=mean, pos_h_percent=0.92, text=f"mean ({mean:,})"
         )
 
         # set y-axis limits if requested
