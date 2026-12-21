@@ -144,8 +144,19 @@ def parse_arguments() -> argparse.Namespace:
         "-f", "--format", help="Output file format", choices=format_list
     )
     parser.add_argument("--no-progress", help="Hides progress", action="store_true")
-    parser.add_argument("--min", help="Set plot minimum (kbps)", type=int, default=0)
-    parser.add_argument("--max", help="Set plot maximum (kbps)", type=int)
+    parser.add_argument(
+        "--min",
+        help="Set plot minimum (kbit/s). For the histogram, filters out "
+        "seconds with a stream bitrate below this value.",
+        type=int,
+        default=0,
+    )
+    parser.add_argument(
+        "--max",
+        help="Set plot maximum (kbit/s). For the histogram, filters out "
+        "seconds with a stream bitrate above this value.",
+        type=int,
+    )
     parser.add_argument(
         "--solid", help="Do not use transparency below the curve", action="store_true"
     )
@@ -154,6 +165,23 @@ def parse_arguments() -> argparse.Namespace:
         "--show-frame-types",
         help="Show bitrate of different frame types",
         action="store_true",
+    )
+    parser.add_argument(
+        "-H",
+        "--histogram",
+        help="Plot a histogram of the stream bitrate instead of the "
+        "bitrate over time. The x-axis shows the stream bitrate in kbit/s "
+        "and the y-axis shows the percentage of seconds that fall into "
+        "each histogram bucket.",
+        action="store_true",
+    )
+    parser.add_argument(
+        "--hist-width",
+        help="Histogram bucket width in kbit/s. Two seconds are considered "
+        "to be in the same histogram bucket if floor(stream bitrate / "
+        "bucket) is equal for both. (default: 10)",
+        type=float,
+        default=10,
     )
     parser.add_argument(
         "-d",
@@ -196,6 +224,17 @@ def parse_arguments() -> argparse.Namespace:
             "Options --downscale and --show-frame-types cannot "
             "both be given at the same time"
         )
+
+    # check if histogram and show-frame-types are both given
+    if arguments.histogram and arguments.show_frame_types:
+        exit_with_error(
+            "Options --histogram and --show-frame-types cannot "
+            "both be given at the same time"
+        )
+
+    # check if histogram bucket width is valid
+    if arguments.hist_width <= 0:
+        exit_with_error("Histogram bucket width must be greater than 0")
 
     arguments_dict = vars(arguments)
 
@@ -556,6 +595,17 @@ def prepare_matplot(
     )
 
 
+def prepare_matplot_histogram(window_title: str) -> None:
+    """Prepares the histogram chart and sets up a new figure"""
+
+    matplot.figure(figsize=[10, 4])
+    matplot.get_current_fig_manager().set_window_title(window_title)
+    matplot.title("Stream Bitrate Distribution")
+    matplot.xlabel("Bitrate (kbit/s)")
+    matplot.ylabel("Occurrence (%)")
+    matplot.grid(True, axis="y")
+
+
 def add_stacked_areas(
     frames: Iterable[Frame], duration: int
 ) -> Tuple[int, int, Dict[str, matplotlib.collections.PolyCollection]]:
@@ -567,7 +617,7 @@ def add_stacked_areas(
 
     # transport stream files may not start from time=0, so work out what the actual start time is
     # then work using that as an offset.
-    offset = math.floor(frames_list[0].time)
+    offset = math.floor(frames_list[0].time) if len(frames_list) > 0 else 0
 
     # calculate bitrate for each frame type
     # and add a stacking bar for each
@@ -605,10 +655,11 @@ def add_area(
     stream_type: str,
     solid: bool,
 ) -> Tuple[int, int]:
+    frames_list = frames if isinstance(frames, list) else list(frames)
+
     # transport stream files may not start from time=0, so work out what the actual start time is
     # then work using that as an offset.
-    frames_list = frames if isinstance(frames, list) else list(frames)
-    offset = math.floor(frames_list[0].time)
+    offset = math.floor(frames_list[0].time) if len(frames_list) > 0 else 0
 
     bitrates = OrderedDict(frames_to_kbits(frames_list, 0, duration, offset))
     bitrate_max = max(bitrates.values())
@@ -634,6 +685,85 @@ def add_area(
         alpha=1.0 if solid else 0.5,
     )
     return bitrate_max, bitrate_mean
+
+
+def frames_to_hist_buckets(
+    frames: Iterable[Frame],
+    seconds_start: int,
+    seconds_end: int,
+    seconds_offset: int,
+    hist_width: float,
+    min_bitrate: int = 0,
+    max_bitrate: Optional[int] = None,
+) -> Generator[Tuple[float, float], None, None]:
+    """
+    Creates a generator yielding every histogram bucket and the
+    percentage of seconds that fall into it.
+
+    Frames within the same second are combined using frames_to_kbits. The
+    bitrate of each second is assigned to the bucket with the index
+    floor(bitrate_kbits / hist_width). Seconds without frames and seconds
+    outside the min_bitrate to max_bitrate range are ignored.
+    """
+    counts = {}  # type: Dict[int, int]
+    total = 0
+
+    for _, kbits in frames_to_kbits(frames, seconds_start, seconds_end, seconds_offset):
+        # ignore empty seconds
+        if kbits == 0:
+            continue
+        # ignore seconds outside the given bitrate range
+        if kbits < min_bitrate or (max_bitrate is not None and kbits > max_bitrate):
+            continue
+        index = math.floor(kbits / hist_width)
+        counts[index] = counts.get(index, 0) + 1
+        total += 1
+
+    if total == 0:
+        return
+
+    for index in sorted(counts.keys()):
+        yield (index * hist_width, (counts[index] / total) * 100.0)
+
+
+def add_histogram(
+    frames: Iterable[Frame],
+    duration: int,
+    hist_width: float,
+    stream_type: str,
+    solid: bool,
+    min_bitrate: int = 0,
+    max_bitrate: Optional[int] = None,
+) -> None:
+    """Adds a histogram of the stream bitrate to the chart"""
+    frames_list = frames if isinstance(frames, list) else list(frames)
+
+    # transport stream files may not start from time=0, so work out what the actual start time is
+    # then work using that as an offset.
+    offset = math.floor(frames_list[0].time) if len(frames_list) > 0 else 0
+
+    buckets = list(
+        frames_to_hist_buckets(
+            frames_list, 0, duration, offset, hist_width, min_bitrate, max_bitrate
+        )
+    )
+    # seconds without frames or outside the bitrate range are ignored,
+    # so no buckets might be left
+    if len(buckets) == 0:
+        exit_with_error("No frame data found")
+
+    kbit_starts = [bucket[0] for bucket in buckets]
+    percentages = [bucket[1] for bucket in buckets]
+    color = Color.AUDIO.value if stream_type == "audio" else Color.FRAME.value
+    matplot.bar(
+        kbit_starts,
+        percentages,
+        width=hist_width,
+        align="edge",
+        color=color,
+        zorder=2,
+        alpha=1.0 if solid else 0.8,
+    )
 
 
 def draw_horizontal_line_with_text(pos_y: int, pos_h_percent: float, text: str) -> None:
@@ -692,33 +822,45 @@ def main():
         save_raw_csv(frames, args.output)
         sys.exit(0)
 
-    prepare_matplot(args.input, duration)
-
-    legend = None
-    if args.show_frame_types and args.stream == "video":
-        peak, mean, legend = add_stacked_areas(frames, duration)
-    else:
-        peak, mean = add_area(
+    if args.histogram:
+        prepare_matplot_histogram(args.input)
+        add_histogram(
             frames,
             duration,
-            args.downscale,
-            args.max_display_values,
+            args.hist_width,
             args.stream,
             args.solid,
+            args.min,
+            args.max,
+        )
+    else:
+        prepare_matplot(args.input, duration)
+
+        legend = None
+        if args.show_frame_types and args.stream == "video":
+            peak, mean, legend = add_stacked_areas(frames, duration)
+        else:
+            peak, mean = add_area(
+                frames,
+                duration,
+                args.downscale,
+                args.max_display_values,
+                args.stream,
+                args.solid,
+            )
+
+        draw_horizontal_line_with_text(
+            pos_y=peak, pos_h_percent=0.08, text="peak ({:,})".format(peak)
+        )
+        draw_horizontal_line_with_text(
+            pos_y=mean, pos_h_percent=0.92, text="mean ({:,})".format(mean)
         )
 
-    draw_horizontal_line_with_text(
-        pos_y=peak, pos_h_percent=0.08, text="peak ({:,})".format(peak)
-    )
-    draw_horizontal_line_with_text(
-        pos_y=mean, pos_h_percent=0.92, text="mean ({:,})".format(mean)
-    )
+        # set y-axis limits if requested
+        matplot.ylim(ymin=args.min, ymax=args.max)
 
-    # set y-axis limits if requested
-    matplot.ylim(ymin=args.min, ymax=args.max)
-
-    if legend:
-        matplot.legend(legend.values(), legend.keys(), loc="upper right")
+        if legend:
+            matplot.legend(legend.values(), legend.keys(), loc="upper right")
 
     # render graph to file (if requested) or screen
     if args.output:

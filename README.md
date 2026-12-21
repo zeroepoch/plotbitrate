@@ -55,6 +55,15 @@ types as this would lead to wrong graphs. This behavior can be adjusted with
 the `--max-display-values` option. The default value is 700, meaning that at
 most 700 individual seconds/bars are drawn.
 
+The option `--histogram` (or `-H`) changes the plot into a histogram of the
+stream bitrate. The x-axis shows the stream bitrate in kbit/s and the y-axis
+shows the percentage of seconds that fall into each histogram bucket. Seconds
+without frames are not counted, and the `--min` and `--max` options filter out
+seconds whose stream bitrate falls outside the given range. The bucket width
+can be adjusted with the `--hist-width` option, which defaults to 10 kbit/s.
+Two seconds are considered to be in the same histogram bucket if the floor of
+their stream bitrate divided by the bucket width is equal for both.
+
 ## CSV Output
 
 You may find it useful to save the raw frame data to a CSV file so the frame
@@ -97,6 +106,18 @@ Show video stream bitrate for each frame type in a window.
 
 ```
 plotbitrate -t input.mkv
+```
+
+Show a histogram of the stream bitrate in a window.
+
+```
+plotbitrate -H input.mkv
+```
+
+Show a histogram of the stream bitrate with 25 kbit/s wide buckets.
+
+```
+plotbitrate -H --hist-width 25 input.mkv
 ```
 
 Save video stream bitrate to an SVG file.
